@@ -54,9 +54,18 @@ class MainActivity : AppCompatActivity() {
     private var selectedBg = "#1e222d"
     private var selectedFg = "#ffffff"
     private var selectedAnim = "none"
+    private var selectedFont = "default"
 
     private val animValues = listOf("none", "hearts", "capybara", "sparkles", "envelope")
     private val animEmojis = listOf("❌", "💖", "🦫", "✨", "💌")
+
+    private val fonts = listOf(
+        "default" to "Modern",
+        "cursive" to "El Yazısı",
+        "serif" to "Klasik",
+        "mono" to "Daktilo"
+    )
+    private val fontButtons = mutableListOf<TextView>()
 
     private val themes = listOf(
         "#1e222d" to "#ffffff",
@@ -266,6 +275,36 @@ class MainActivity : AppCompatActivity() {
         rowTitleAnim.addView(colAnim)
         formCard.addView(rowTitleAnim)
 
+        formCard.addView(makeLabel("Yazı Tipi (Font)", topMargin = 24))
+        val fontRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        fonts.forEachIndexed { idx, pair ->
+            val fBtn = TextView(this).apply {
+                text = pair.second
+                textSize = 13f
+                typeface = getTypeface(pair.first)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(12, 22, 12, 22)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < fonts.lastIndex) rightMargin = 14
+                }
+                setOnClickListener {
+                    selectedFont = pair.first
+                    refreshFontSelection(idx)
+                    updatePreviewStyle()
+                }
+            }
+            fontButtons.add(fBtn)
+            fontRow.addView(fBtn)
+        }
+        formCard.addView(fontRow)
+
         formCard.addView(makeLabel("Mesajın", topMargin = 24))
         msgInput = makeInput("Mesajını yaz...").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -376,8 +415,18 @@ class MainActivity : AppCompatActivity() {
         setContentView(scroll)
 
         setupListeners()
+        refreshFontSelection(0)
         refreshThemeSelection(0)
         updatePreviewStyle()
+    }
+
+    private fun getTypeface(fontKey: String): Typeface {
+        return when (fontKey) {
+            "cursive" -> Typeface.create("cursive", Typeface.BOLD)
+            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            else -> Typeface.DEFAULT_BOLD
+        }
     }
 
     private fun initFirebase() {
@@ -419,6 +468,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshFontSelection(activeIndex: Int) {
+        fontButtons.forEachIndexed { i, btn ->
+            btn.background = GradientDrawable().apply {
+                cornerRadius = 22f
+                if (i == activeIndex) {
+                    setColor(Color.parseColor("#252A36"))
+                    setStroke(4, Color.parseColor("#F59E0B"))
+                } else {
+                    setColor(Color.parseColor("#101318"))
+                    setStroke(2, Color.parseColor("#2A2F3D"))
+                }
+            }
+        }
+    }
+
     private fun refreshThemeSelection(activeIndex: Int) {
         themeButtons.forEachIndexed { i, btn ->
             val bgHex = themes[i].first
@@ -443,6 +507,8 @@ class MainActivity : AppCompatActivity() {
         }
         previewTitle.setTextColor(fgInt)
         previewMsg.setTextColor(fgInt)
+        previewTitle.typeface = getTypeface(selectedFont)
+        previewMsg.typeface = getTypeface(selectedFont)
 
         val len = msgInput.text.toString().trim().length
         val hasImg = previewImg.visibility == View.VISIBLE
@@ -522,6 +588,7 @@ class MainActivity : AppCompatActivity() {
             "animation" to selectedAnim,
             "bgColor" to selectedBg,
             "fgColor" to selectedFg,
+            "font" to selectedFont,
             "updatedAt" to System.currentTimeMillis()
         )
 
