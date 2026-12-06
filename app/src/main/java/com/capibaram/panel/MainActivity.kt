@@ -103,7 +103,16 @@ class MainActivity : AppCompatActivity() {
     private val animValues = listOf("none", "hearts", "capybara", "sparkles", "envelope")
     private val animEmojis = listOf("❌", "💖", "🦫", "✨", "💌")
 
-    private val statusOptions = listOf("", "📚 Derste", "🏋️ Sporda", "😴 Uyuyor", "🛣️ Yolda", "💻 Kodluyor")
+    private val statusOptions = listOf(
+        "",
+        "💭 Seni düşünüyor",
+        "🎮 Kayrayla Mc Oynuyor",
+        "📚 Derste",
+        "🏋️ Sporda",
+        "💻 Kodluyor",
+        "😴 Uyuyor",
+        "🛣️ Yolda"
+    )
     private val statusChipViews = mutableListOf<TextView>()
 
     private val fonts = listOf(
@@ -122,8 +131,13 @@ class MainActivity : AppCompatActivity() {
         "#261b36" to "#ede9fe",
         "#16263b" to "#e0f2fe",
         "#09090b" to "#fafafa",
+        "#3f1d1d" to "#fee2e2",
+        "#1e293b" to "#f8fafc",
+        "#2e1065" to "#f3e8ff",
         "#fce7f3" to "#831843",
         "#fef3c7" to "#78350f",
+        "#dcfce7" to "#14532d",
+        "#e0f2fe" to "#0c4a6e",
         "#f8fafc" to "#0f172a"
     )
     private val themeButtons = mutableListOf<View>()
@@ -154,7 +168,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val header = TextView(this).apply {
-            text = "🦫 Capibaram"
+            text = "🦫 CapibarApp"
             textSize = 23f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -226,7 +240,7 @@ class MainActivity : AppCompatActivity() {
         topRow.addView(previewStatus)
 
         previewTitle = TextView(this).apply {
-            text = "SANA NOT"
+            text = "BAŞLIK"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             isAllCaps = true
@@ -316,7 +330,6 @@ class MainActivity : AppCompatActivity() {
         }
         formCard.addView(pinInput)
 
-        // Anlık Durum Rozeti Seçici
         formCard.addView(makeLabel("Anlık Durumun (Tek Tıkla Güncellenir)", topMargin = 24))
         val statusScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -359,8 +372,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         colTitle.addView(makeLabel("Üst Başlık"))
-        titleInput = makeInput("SANA NOT").apply {
-            setText("SANA NOT")
+        titleInput = makeInput("BAŞLIK").apply {
+            setText("BAŞLIK")
             filters = arrayOf(InputFilter.LengthFilter(25))
         }
         colTitle.addView(titleInput)
@@ -490,10 +503,17 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = 18 }
         }
+        val paletteRow3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 18 }
+        }
 
         themes.forEachIndexed { index, pair ->
             val swatch = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(86, 86).apply { rightMargin = 22 }
+                layoutParams = LinearLayout.LayoutParams(84, 84).apply { rightMargin = 22 }
                 setOnClickListener {
                     selectedBg = pair.first
                     selectedFg = pair.second
@@ -502,13 +522,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             themeButtons.add(swatch)
-            if (index < 5) paletteRow1.addView(swatch) else paletteRow2.addView(swatch)
+            when {
+                index < 5 -> paletteRow1.addView(swatch)
+                index < 10 -> paletteRow2.addView(swatch)
+                else -> paletteRow3.addView(swatch)
+            }
         }
         formCard.addView(paletteRow1)
         formCard.addView(paletteRow2)
+        formCard.addView(paletteRow3)
 
         val sendBtn = Button(this).apply {
-            text = "Widget'ı Güncelle 🚀"
+            text = "Gönder"
             setTextColor(Color.BLACK)
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
@@ -525,7 +550,6 @@ class MainActivity : AppCompatActivity() {
         }
         formCard.addView(sendBtn)
 
-        // Kalp Atışı ve Buluşma Tarihi Hızlı Butonları
         val quickActionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -535,7 +559,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val heartbeatBtn = Button(this).apply {
-            text = "💓 Kalp Atışı"
+            text = "💓 Özledim"
             setTextColor(Color.WHITE)
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -823,7 +847,7 @@ class MainActivity : AppCompatActivity() {
             .setValue(mapOf("type" to "heartbeat", "ts" to System.currentTimeMillis(), "pin" to pin))
             .addOnSuccessListener {
                 statusText.setTextColor(Color.parseColor("#F472B6"))
-                statusText.text = "💓 Kalp atışı gönderildi!"
+                statusText.text = "💓 ÖZLEDİİİMM gönderildi!"
             }
     }
 
@@ -978,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
         val bgInt = try { Color.parseColor(data.bgColor) } catch (e: Exception) { Color.parseColor("#1e222d") }
         val fgInt = try { Color.parseColor(data.fgColor) } catch (e: Exception) { Color.WHITE }
 
-        inboxCard.background = GradientDrawable().apply {
+        cardLayout.background = GradientDrawable().apply {
             setColor(bgInt)
             cornerRadius = 52f
         }
@@ -1028,7 +1052,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onDataChange(snapshot: DataSnapshot) {
                     if (!snapshot.exists()) return
                     val data = WidgetData(
-                        title = snapshot.child("title").getValue(String::class.java) ?: "ONDAN NOT",
+                        title = snapshot.child("title").getValue(String::class.java) ?: "BAŞLIK",
                         message = snapshot.child("message").getValue(String::class.java) ?: "",
                         imageBase64 = snapshot.child("imageBase64").getValue(String::class.java) ?: "",
                         animation = snapshot.child("animation").getValue(String::class.java) ?: "none",
@@ -1059,7 +1083,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        Toast.makeText(this, "Ana ekrana basılı tutup Widget'lar menüsünden Capibaram Gelen Widget'ı seç", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Ana ekrana basılı tutup Widget'lar menüsünden CapibarApp Widget'ı seç", Toast.LENGTH_LONG).show()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

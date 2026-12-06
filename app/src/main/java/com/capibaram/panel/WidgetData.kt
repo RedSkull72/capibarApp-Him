@@ -8,7 +8,7 @@ import android.util.Base64
 import java.util.Calendar
 
 data class WidgetData(
-    val title: String = "ONDAN NOT",
+    val title: String = "BAŞLIK",
     val message: String = "Henüz mesaj gelmedi 🦫",
     val imageBase64: String = "",
     val animation: String = "none",
@@ -38,7 +38,7 @@ data class WidgetData(
         fun load(context: Context): WidgetData {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             return WidgetData(
-                title = p.getString("title", "ONDAN NOT") ?: "ONDAN NOT",
+                title = p.getString("title", "BAŞLIK") ?: "BAŞLIK",
                 message = p.getString("message", "Henüz mesaj gelmedi 🦫") ?: "",
                 imageBase64 = p.getString("imageBase64", "") ?: "",
                 animation = p.getString("animation", "none") ?: "none",
