@@ -1002,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
         val bgInt = try { Color.parseColor(data.bgColor) } catch (e: Exception) { Color.parseColor("#1e222d") }
         val fgInt = try { Color.parseColor(data.fgColor) } catch (e: Exception) { Color.WHITE }
 
-        cardLayout.background = GradientDrawable().apply {
+        inboxCard.background = GradientDrawable().apply {
             setColor(bgInt)
             cornerRadius = 52f
         }
