@@ -1,6 +1,12 @@
 package com.capibaram.panel
 
+import android.Manifest
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -23,32 +29,54 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import java.io.ByteArrayOutputStream
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var tabSendBtn: TextView
+    private lateinit var tabInboxBtn: TextView
+    private lateinit var sendContainer: LinearLayout
+    private lateinit var inboxContainer: LinearLayout
+
+    // Gönderici Bileşenleri
     private lateinit var previewCard: LinearLayout
     private lateinit var previewTitle: TextView
     private lateinit var previewBadge: TextView
     private lateinit var previewImg: ImageView
     private lateinit var previewMsg: TextView
-
     private lateinit var pinInput: EditText
     private lateinit var titleInput: EditText
     private lateinit var animSpinner: Spinner
     private lateinit var msgInput: EditText
     private lateinit var statusText: TextView
+
+    // Gelen Kutusu Bileşenleri
+    private lateinit var inboxCard: LinearLayout
+    private lateinit var inboxTitle: TextView
+    private lateinit var inboxBadge: TextView
+    private lateinit var inboxImg: ImageView
+    private lateinit var inboxMsg: TextView
+    private lateinit var animOverlay: AnimationOverlayView
+    private var currentInboxAnim = "none"
+    private var lastPlayedTimestamp = 0L
 
     private var compressedBase64 = ""
     private var selectedBg = "#1e222d"
@@ -82,48 +110,88 @@ class MainActivity : AppCompatActivity() {
     private val themeButtons = mutableListOf<View>()
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            processSelectedImage(uri)
-        }
+        if (uri != null) processSelectedImage(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initFirebase()
+        requestNotificationPermissionIfNeeded()
+        startSyncServiceSafely()
 
         val prefs = getSharedPreferences("panel_prefs", Context.MODE_PRIVATE)
 
-        val scroll = ScrollView(this).apply {
+        val rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0F1115"))
+        }
+
+        val scroll = ScrollView(this).apply {
             isFillViewport = true
         }
 
-        val root = LinearLayout(this).apply {
+        val mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(44, 64, 44, 64)
+            setPadding(44, 60, 44, 60)
         }
 
         val header = TextView(this).apply {
-            text = "🦫 Capibaram Paneli"
-            textSize = 22f
+            text = "🦫 Capibaram"
+            textSize = 23f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 24)
         }
-        root.addView(header)
+        mainCol.addView(header)
 
-        // Canlı Widget Önizleme Kartı
+        // Sekme Geçiş Çubuğu
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 8, 8, 8)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#181B22"))
+                cornerRadius = 28f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 32 }
+        }
+
+        tabSendBtn = TextView(this).apply {
+            text = "📤 Gönder"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 22, 0, 22)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchTab(showInbox = false) }
+        }
+
+        tabInboxBtn = TextView(this).apply {
+            text = "📥 Gelen"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 22, 0, 22)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchTab(showInbox = true) }
+        }
+        tabBar.addView(tabSendBtn)
+        tabBar.addView(tabInboxBtn)
+        mainCol.addView(tabBar)
+
+        // --- SEKME 1: GÖNDER ---
+        sendContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         previewCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 36, 40, 36)
-            minimumHeight = 360
+            minimumHeight = 340
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = 36
-            }
+            ).apply { bottomMargin = 32 }
         }
 
         val topRow = RelativeLayout(this).apply {
@@ -143,9 +211,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
                 RelativeLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                addRule(RelativeLayout.CENTER_IN_PARENT)
-            }
+            ).apply { addRule(RelativeLayout.CENTER_IN_PARENT) }
         }
         topRow.addView(previewTitle)
 
@@ -176,7 +242,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                420
+                400
             ).apply {
                 topMargin = 24
                 bottomMargin = 16
@@ -185,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         previewCard.addView(previewImg)
 
         previewMsg = TextView(this).apply {
-            text = "Buraya yazdığın not anında ana ekrana düşecek..."
+            text = "Buraya yazdığın not onun ana ekranına düşecek..."
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -193,14 +259,13 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = 28
-                bottomMargin = 16
+                topMargin = 24
+                bottomMargin = 12
             }
         }
         previewCard.addView(previewMsg)
-        root.addView(previewCard)
+        sendContainer.addView(previewCard)
 
-        // Kontrol Form Kartı
         val formCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 40, 40, 40)
@@ -287,7 +352,7 @@ class MainActivity : AppCompatActivity() {
             val fBtn = TextView(this).apply {
                 text = pair.second
                 textSize = 13f
-                typeface = getTypeface(pair.first)
+                typeface = WidgetData.getTypeface(pair.first)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
                 setPadding(12, 22, 12, 22)
@@ -367,9 +432,7 @@ class MainActivity : AppCompatActivity() {
 
         themes.forEachIndexed { index, pair ->
             val swatch = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(86, 86).apply {
-                    rightMargin = 22
-                }
+                layoutParams = LinearLayout.LayoutParams(86, 86).apply { rightMargin = 22 }
                 setOnClickListener {
                     selectedBg = pair.first
                     selectedFg = pair.second
@@ -409,23 +472,267 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 24, 0, 0)
         }
         formCard.addView(statusText)
+        sendContainer.addView(formCard)
+        mainCol.addView(sendContainer)
 
-        root.addView(formCard)
-        scroll.addView(root)
-        setContentView(scroll)
+        // --- SEKME 2: GELEN (ONDAN SANA) ---
+        inboxContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        inboxCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 44, 44, 44)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val inboxTopRow = RelativeLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        inboxTitle = TextView(this).apply {
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            isAllCaps = true
+            gravity = Gravity.CENTER
+            setPadding(150, 0, 150, 0)
+            layoutParams = RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT,
+                RelativeLayout.LayoutParams.WRAP_CONTENT
+            ).apply { addRule(RelativeLayout.CENTER_IN_PARENT) }
+        }
+        inboxTopRow.addView(inboxTitle)
+
+        inboxBadge = TextView(this).apply {
+            text = "✨ Dokun"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(22, 6, 22, 6)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#33000000"))
+                cornerRadius = 24f
+            }
+            layoutParams = RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.WRAP_CONTENT,
+                RelativeLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                addRule(RelativeLayout.ALIGN_PARENT_END)
+                addRule(RelativeLayout.CENTER_VERTICAL)
+            }
+        }
+        inboxTopRow.addView(inboxBadge)
+        inboxCard.addView(inboxTopRow)
+
+        inboxImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = 28
+                bottomMargin = 16
+            }
+        }
+        inboxCard.addView(inboxImg)
+
+        inboxMsg = TextView(this).apply {
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 0)
+        }
+        inboxCard.addView(inboxMsg)
+        inboxContainer.addView(inboxCard)
+
+        val replayBtn = Button(this).apply {
+            text = "✨ Animasyonu Tekrar Oynat"
+            setTextColor(Color.BLACK)
+            setTypeface(null, Typeface.BOLD)
+            isAllCaps = false
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = 32f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 32 }
+            setOnClickListener {
+                animOverlay.trigger(if (currentInboxAnim == "none") "hearts" else currentInboxAnim)
+            }
+        }
+        inboxContainer.addView(replayBtn)
+
+        val pinWidgetBtn = Button(this).apply {
+            text = "📲 Ana Ekrana Widget Ekle"
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            isAllCaps = false
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#252A36"))
+                cornerRadius = 32f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 24 }
+            setOnClickListener { requestPinWidget() }
+        }
+        inboxContainer.addView(pinWidgetBtn)
+
+        mainCol.addView(inboxContainer)
+        scroll.addView(mainCol)
+        rootFrame.addView(scroll)
+
+        animOverlay = AnimationOverlayView(this)
+        rootFrame.addView(
+            animOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(rootFrame)
 
         setupListeners()
         refreshFontSelection(0)
         refreshThemeSelection(0)
         updatePreviewStyle()
+
+        val openInbox = intent.getStringExtra("open_tab") == "inbox"
+        switchTab(showInbox = openInbox)
+        applyInboxData(WidgetData.load(this), autoPlay = openInbox)
+        listenLiveInbox()
     }
 
-    private fun getTypeface(fontKey: String): Typeface {
-        return when (fontKey) {
-            "cursive" -> Typeface.create("cursive", Typeface.BOLD)
-            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            "mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            else -> Typeface.DEFAULT_BOLD
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra("open_tab") == "inbox") {
+            switchTab(showInbox = true)
+            applyInboxData(WidgetData.load(this), autoPlay = true)
+        }
+    }
+
+    private fun switchTab(showInbox: Boolean) {
+        sendContainer.visibility = if (showInbox) View.GONE else View.VISIBLE
+        inboxContainer.visibility = if (showInbox) View.VISIBLE else View.GONE
+
+        tabSendBtn.background = if (!showInbox) GradientDrawable().apply {
+            setColor(Color.parseColor("#F59E0B"))
+            cornerRadius = 22f
+        } else null
+        tabSendBtn.setTextColor(if (!showInbox) Color.BLACK else Color.parseColor("#94A3B8"))
+
+        tabInboxBtn.background = if (showInbox) GradientDrawable().apply {
+            setColor(Color.parseColor("#F59E0B"))
+            cornerRadius = 22f
+        } else null
+        tabInboxBtn.setTextColor(if (showInbox) Color.BLACK else Color.parseColor("#94A3B8"))
+    }
+
+    private fun applyInboxData(data: WidgetData, autoPlay: Boolean) {
+        val bgInt = try { Color.parseColor(data.bgColor) } catch (e: Exception) { Color.parseColor("#1e222d") }
+        val fgInt = try { Color.parseColor(data.fgColor) } catch (e: Exception) { Color.WHITE }
+
+        inboxCard.background = GradientDrawable().apply {
+            setColor(bgInt)
+            cornerRadius = 52f
+        }
+        inboxTitle.setTextColor(fgInt)
+        inboxMsg.setTextColor(fgInt)
+        inboxTitle.typeface = WidgetData.getTypeface(data.font)
+        inboxMsg.typeface = WidgetData.getTypeface(data.font)
+        inboxTitle.text = data.title
+        inboxMsg.text = data.message
+
+        inboxBadge.visibility = if (data.animation != "none" && data.animation.isNotBlank()) View.VISIBLE else View.GONE
+
+        val bmp = WidgetData.decodeBitmap(data.imageBase64)
+        if (bmp != null) {
+            inboxImg.setImageBitmap(bmp)
+            inboxImg.visibility = View.VISIBLE
+        } else {
+            inboxImg.visibility = View.GONE
+        }
+
+        currentInboxAnim = data.animation
+        if (autoPlay && data.animation != "none" && data.updatedAt != lastPlayedTimestamp) {
+            lastPlayedTimestamp = data.updatedAt
+            animOverlay.post { animOverlay.trigger(data.animation) }
+        }
+    }
+
+    private fun listenLiveInbox() {
+        FirebaseDatabase.getInstance().getReference("live_widget_him")
+            .addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    if (!snapshot.exists()) return
+                    val data = WidgetData(
+                        title = snapshot.child("title").getValue(String::class.java) ?: "ONDAN NOT",
+                        message = snapshot.child("message").getValue(String::class.java) ?: "",
+                        imageBase64 = snapshot.child("imageBase64").getValue(String::class.java) ?: "",
+                        animation = snapshot.child("animation").getValue(String::class.java) ?: "none",
+                        bgColor = snapshot.child("bgColor").getValue(String::class.java) ?: "#1e222d",
+                        fgColor = snapshot.child("fgColor").getValue(String::class.java) ?: "#ffffff",
+                        font = snapshot.child("font").getValue(String::class.java) ?: "default",
+                        updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L
+                    )
+                    WidgetData.save(this@MainActivity, data)
+                    CapibaraWidgetProvider.updateAllWidgets(this@MainActivity)
+                    applyInboxData(data, autoPlay = inboxContainer.visibility == View.VISIBLE)
+                }
+
+                override fun onCancelled(error: DatabaseError) {}
+            })
+    }
+
+    private fun requestPinWidget() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(AppWidgetManager::class.java)
+            val provider = ComponentName(this, CapibaraWidgetProvider::class.java)
+            if (manager.isRequestPinAppWidgetSupported) {
+                val callback = PendingIntent.getBroadcast(
+                    this, 0, Intent(this, CapibaraWidgetProvider::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                manager.requestPinAppWidget(provider, null, callback)
+                return
+            }
+        }
+        Toast.makeText(this, "Ana ekrana basılı tutup Widget'lar menüsünden Capibaram Gelen Widget'ı seç", Toast.LENGTH_LONG).show()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
+            }
+        }
+    }
+
+    private fun startSyncServiceSafely() {
+        try {
+            val serviceIntent = Intent(this, SyncService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        } catch (e: Exception) {
         }
     }
 
@@ -507,8 +814,8 @@ class MainActivity : AppCompatActivity() {
         }
         previewTitle.setTextColor(fgInt)
         previewMsg.setTextColor(fgInt)
-        previewTitle.typeface = getTypeface(selectedFont)
-        previewMsg.typeface = getTypeface(selectedFont)
+        previewTitle.typeface = WidgetData.getTypeface(selectedFont)
+        previewMsg.typeface = WidgetData.getTypeface(selectedFont)
 
         val len = msgInput.text.toString().trim().length
         val hasImg = previewImg.visibility == View.VISIBLE
