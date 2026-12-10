@@ -14,9 +14,17 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -24,6 +32,7 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -43,13 +52,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -59,15 +68,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tabSendBtn: TextView
     private lateinit var tabInboxBtn: TextView
+    private lateinit var tabSharedBtn: TextView
     private lateinit var tabMemoriesBtn: TextView
 
     private lateinit var sendContainer: LinearLayout
     private lateinit var inboxContainer: LinearLayout
+    private lateinit var sharedContainer: LinearLayout
     private lateinit var memoriesContainer: LinearLayout
 
-    // Gönderici Bileşenleri
     private lateinit var previewCard: LinearLayout
-    private lateinit var previewStatus: TextView
+    private lateinit var previewVoiceBadge: TextView
     private lateinit var previewTitle: TextView
     private lateinit var previewBadge: TextView
     private lateinit var previewImg: ImageView
@@ -78,41 +88,53 @@ class MainActivity : AppCompatActivity() {
     private lateinit var titleInput: EditText
     private lateinit var animSpinner: Spinner
     private lateinit var msgInput: EditText
+    private lateinit var recordVoiceBtn: Button
     private lateinit var statusText: TextView
 
-    // Gelen Kutusu Bileşenleri
     private lateinit var inboxCard: LinearLayout
-    private lateinit var inboxStatus: TextView
+    private lateinit var inboxVoiceBadge: TextView
     private lateinit var inboxTitle: TextView
     private lateinit var inboxBadge: TextView
     private lateinit var inboxImg: ImageView
     private lateinit var inboxMsg: TextView
     private lateinit var inboxCountdown: TextView
+    private lateinit var playVoiceBtn: Button
     private lateinit var animOverlay: AnimationOverlayView
+
+    private lateinit var thumbPad: TextView
+    private lateinit var thumbStatusTxt: TextView
+    private lateinit var capyMoodTxt: TextView
+    private lateinit var capyStatsTxt: TextView
+    private lateinit var partnerLiveBox: TextView
+    private lateinit var alarmMsgInput: EditText
+    private lateinit var sharedFeedbackTxt: TextView
+
     private var currentInboxAnim = "none"
+    private var currentInboxVoiceB64 = ""
     private var lastPlayedTimestamp = 0L
     private var lastViewedSentTs = 0L
+    private var lastThumbPingTs = 0L
+    private var lastKissVibrateTs = 0L
 
     private var compressedBase64 = ""
+    private var recordedVoiceBase64 = ""
+    private var recordedVoiceSec = 0
     private var selectedBg = "#1e222d"
     private var selectedFg = "#ffffff"
     private var selectedAnim = "none"
     private var selectedFont = "default"
     private var selectedStatus = ""
 
+    private var mediaRecorder: MediaRecorder? = null
+    private var voicePlayer: MediaPlayer? = null
+    private var isRecording = false
+    private var recordStartMs = 0L
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private var currentCapyCount = 0
+
     private val animValues = listOf("none", "hearts", "capybara", "sparkles", "envelope")
     private val animEmojis = listOf("❌", "💖", "🦫", "✨", "💌")
-
-    private val statusOptions = listOf(
-        "",
-        "💭 Seni düşünüyor",
-        "🎮 Kayrayla Mc Oynuyor",
-        "📚 Derste",
-        "🏋️ Sporda",
-        "💻 Kodluyor",
-        "😴 Uyuyor",
-        "🛣️ Yolda"
-    )
     private val statusChipViews = mutableListOf<TextView>()
 
     private val fonts = listOf(
@@ -148,23 +170,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        initFirebase()
+        AppConfig.ensureFirebase(this)
         requestNotificationPermissionIfNeeded()
         startSyncServiceSafely()
-
-        val prefs = getSharedPreferences("panel_prefs", Context.MODE_PRIVATE)
 
         val rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0F1115"))
         }
 
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-        }
+        val scroll = ScrollView(this).apply { isFillViewport = true }
 
         val mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(44, 60, 44, 60)
+            setPadding(42, 56, 42, 64)
         }
 
         val header = TextView(this).apply {
@@ -172,44 +190,109 @@ class MainActivity : AppCompatActivity() {
             textSize = 23f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 22)
         }
         mainCol.addView(header)
 
-        // 3'lü Sekme Çubuğu
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(8, 8, 8, 8)
+            setPadding(6, 6, 6, 6)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#181B22"))
-                cornerRadius = 28f
+                cornerRadius = 26f
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 32 }
+            ).apply { bottomMargin = 28 }
         }
 
         tabSendBtn = makeTabButton("📤 Gönder") { switchTab(0) }
         tabInboxBtn = makeTabButton("📥 Gelen") { switchTab(1) }
-        tabMemoriesBtn = makeTabButton("🕰️ Anılar") { switchTab(2) }
+        tabSharedBtn = makeTabButton("✨ Ortak") { switchTab(2) }
+        tabMemoriesBtn = makeTabButton("🕰️ Anılar") { switchTab(3) }
         tabBar.addView(tabSendBtn)
         tabBar.addView(tabInboxBtn)
+        tabBar.addView(tabSharedBtn)
         tabBar.addView(tabMemoriesBtn)
         mainCol.addView(tabBar)
 
-        // --- SEKME 0: GÖNDER ---
+        buildSendTab(mainCol)
+        buildInboxTab(mainCol)
+        buildSharedTab(mainCol)
+
+        memoriesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        mainCol.addView(memoriesContainer)
+
+        scroll.addView(mainCol)
+        rootFrame.addView(scroll)
+
+        animOverlay = AnimationOverlayView(this)
+        rootFrame.addView(
+            animOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(rootFrame)
+
+        setupSendListeners()
+        refreshStatusChips(0)
+        refreshFontSelection(0)
+        refreshThemeSelection(0)
+        updatePreviewStyle()
+
+        val requestedTab = intent.getIntExtra("open_tab", -1)
+        val fromWidget = intent.getBooleanExtra("from_widget", false)
+        val initialTab = if (requestedTab in 0..3) requestedTab else AppConfig.DEFAULT_TAB
+        switchTab(initialTab)
+        applyInboxData(WidgetData.load(this), autoPlay = (initialTab == 1))
+        if (fromWidget) sendViewedEvent()
+
+        listenLiveInbox()
+        listenPartnerStatus()
+        listenMeetup()
+        listenCapybara()
+        listenThumbKiss()
+        listenMemories()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val tab = intent.getIntExtra("open_tab", -1)
+        if (tab in 0..3) {
+            switchTab(tab)
+            if (tab == 1) applyInboxData(WidgetData.load(this), autoPlay = true)
+        }
+        if (intent.getBooleanExtra("from_widget", false)) {
+            sendViewedEvent()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        setThumbKissState(false)
+        if (isRecording) stopVoiceRecording()
+        stopVoicePlayback()
+    }
+
+    private fun buildSendTab(parent: LinearLayout) {
         sendContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         previewCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 36, 40, 36)
-            minimumHeight = 340
+            minimumHeight = 320
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 32 }
+            ).apply { bottomMargin = 28 }
         }
 
         val topRow = RelativeLayout(this).apply {
@@ -219,11 +302,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        previewStatus = TextView(this).apply {
+        previewVoiceBadge = TextView(this).apply {
+            text = "🔊 Ses"
             textSize = 10f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(18, 6, 18, 6)
+            setPadding(16, 6, 16, 6)
             visibility = View.GONE
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#44000000"))
@@ -237,7 +321,7 @@ class MainActivity : AppCompatActivity() {
                 addRule(RelativeLayout.CENTER_VERTICAL)
             }
         }
-        topRow.addView(previewStatus)
+        topRow.addView(previewVoiceBadge)
 
         previewTitle = TextView(this).apply {
             text = "BAŞLIK"
@@ -245,7 +329,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             isAllCaps = true
             gravity = Gravity.CENTER
-            setPadding(165, 0, 165, 0)
+            setPadding(150, 0, 150, 0)
             layoutParams = RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
                 RelativeLayout.LayoutParams.WRAP_CONTENT
@@ -258,7 +342,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 10f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(18, 6, 18, 6)
+            setPadding(16, 6, 16, 6)
             visibility = View.GONE
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#44000000"))
@@ -279,27 +363,20 @@ class MainActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                400
-            ).apply {
-                topMargin = 24
-                bottomMargin = 16
-            }
+                LinearLayout.LayoutParams.MATCH_PARENT, 380
+            ).apply { topMargin = 20; bottomMargin = 14 }
         }
         previewCard.addView(previewImg)
 
         previewMsg = TextView(this).apply {
-            text = "Buraya yazdığın not onun ana ekranına düşecek..."
+            text = "Buraya yazdığın not anında ekranına düşecek..."
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = 24
-                bottomMargin = 12
-            }
+            ).apply { topMargin = 20; bottomMargin = 10 }
         }
         previewCard.addView(previewMsg)
 
@@ -308,32 +385,24 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             visibility = View.GONE
-            setPadding(0, 12, 0, 0)
+            setPadding(0, 10, 0, 0)
         }
         previewCard.addView(previewCountdown)
         sendContainer.addView(previewCard)
 
-        val formCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 40, 40, 40)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#181B22"))
-                setStroke(2, Color.parseColor("#2A2F3D"))
-                cornerRadius = 40f
-            }
-        }
+        val formCard = makeCardBox()
 
         formCard.addView(makeLabel("Güvenlik PIN'i"))
         pinInput = makeInput("Örn: 2709").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("saved_pin", ""))
+            setText(AppConfig.getSavedPin(this@MainActivity))
         }
         formCard.addView(pinInput)
 
-        formCard.addView(makeLabel("Anlık Durumun (Tek Tıkla Güncellenir)", topMargin = 24))
+        formCard.addView(makeLabel("Anlık Durumun (1x2 Durum Widget'ına Gider)", topMargin = 22))
         val statusScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        statusOptions.forEachIndexed { idx, st ->
+        AppConfig.STATUS_OPTIONS.forEachIndexed { idx, st ->
             val chip = TextView(this).apply {
                 text = if (st.isEmpty()) "❌ Yok" else st
                 textSize = 12f
@@ -347,7 +416,6 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     selectedStatus = st
                     refreshStatusChips(idx)
-                    updatePreviewStyle()
                     pushQuickStatus(st)
                 }
             }
@@ -362,14 +430,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 24 }
+            ).apply { topMargin = 22 }
         }
 
         val colTitle = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f).apply {
-                rightMargin = 20
-            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f).apply { rightMargin = 18 }
         }
         colTitle.addView(makeLabel("Üst Başlık"))
         titleInput = makeInput("BAŞLIK").apply {
@@ -394,18 +460,13 @@ class MainActivity : AppCompatActivity() {
             adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, animEmojis) {
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                     return (super.getView(position, convertView, parent) as TextView).apply {
-                        gravity = Gravity.CENTER
-                        textSize = 20f
-                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER; textSize = 20f; setTextColor(Color.WHITE)
                     }
                 }
                 override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
                     return (super.getDropDownView(position, convertView, parent) as TextView).apply {
-                        gravity = Gravity.CENTER
-                        textSize = 22f
-                        setPadding(20, 24, 20, 24)
-                        setBackgroundColor(Color.parseColor("#181B22"))
-                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER; textSize = 22f; setPadding(20, 24, 20, 24)
+                        setBackgroundColor(Color.parseColor("#181B22")); setTextColor(Color.WHITE)
                     }
                 }
             }
@@ -414,14 +475,8 @@ class MainActivity : AppCompatActivity() {
         rowTitleAnim.addView(colAnim)
         formCard.addView(rowTitleAnim)
 
-        formCard.addView(makeLabel("Yazı Tipi (Font)", topMargin = 24))
-        val fontRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
+        formCard.addView(makeLabel("Yazı Tipi", topMargin = 22))
+        val fontRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fonts.forEachIndexed { idx, pair ->
             val fBtn = TextView(this).apply {
                 text = pair.second
@@ -444,7 +499,7 @@ class MainActivity : AppCompatActivity() {
         }
         formCard.addView(fontRow)
 
-        formCard.addView(makeLabel("Mesajın", topMargin = 24))
+        formCard.addView(makeLabel("Mesajın", topMargin = 22))
         msgInput = makeInput("Mesajını yaz...").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 3
@@ -452,68 +507,51 @@ class MainActivity : AppCompatActivity() {
         }
         formCard.addView(msgInput)
 
-        formCard.addView(makeLabel("Fotoğraf", topMargin = 24))
-        val photoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val pickPhotoBtn = Button(this).apply {
-            text = "🖼️ Galeriden Seç"
-            setTextColor(Color.WHITE)
-            isAllCaps = false
-            setTypeface(null, Typeface.BOLD)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#252A36"))
-                cornerRadius = 24f
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f).apply {
-                rightMargin = 16
-            }
-            setOnClickListener { pickImageLauncher.launch("image/*") }
-        }
-        val clearPhotoBtn = Button(this).apply {
-            text = "Kaldır"
-            setTextColor(Color.parseColor("#F87171"))
-            isAllCaps = false
-            setTypeface(null, Typeface.BOLD)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#252A36"))
-                cornerRadius = 24f
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                compressedBase64 = ""
-                previewImg.visibility = View.GONE
-                updatePreviewStyle()
-            }
-        }
-        photoRow.addView(pickPhotoBtn)
-        photoRow.addView(clearPhotoBtn)
+        formCard.addView(makeLabel("Fotoğraf (2x2 Fotoğraf Widget'ını Günceller)", topMargin = 22))
+        val photoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        photoRow.addView(makeSmallBtn("🖼️ Galeriden Seç", "#252A36", "#FFFFFF", 2f, 14) {
+            pickImageLauncher.launch("image/*")
+        })
+        photoRow.addView(makeSmallBtn("Kaldır", "#252A36", "#F87171", 1f, 0) {
+            compressedBase64 = ""
+            previewImg.visibility = View.GONE
+            updatePreviewStyle()
+        })
         formCard.addView(photoRow)
 
-        formCard.addView(makeLabel("Widget Rengi", topMargin = 24))
+        formCard.addView(makeLabel("Sesli Not (Max 10 sn)", topMargin = 22))
+        val voiceRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        recordVoiceBtn = makeSmallBtn("🎙️ Ses Kaydet", "#252A36", "#FFFFFF", 2f, 14) {
+            toggleVoiceRecording()
+        }
+        voiceRow.addView(recordVoiceBtn)
+        voiceRow.addView(makeSmallBtn("Sil", "#252A36", "#F87171", 1f, 0) {
+            if (isRecording) stopVoiceRecording()
+            recordedVoiceBase64 = ""
+            recordedVoiceSec = 0
+            recordVoiceBtn.text = "🎙️ Ses Kaydet"
+            updatePreviewStyle()
+        })
+        formCard.addView(voiceRow)
+
+        formCard.addView(makeLabel("Widget Rengi", topMargin = 22))
         val paletteRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val paletteRow2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 18 }
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 16 }
         }
         val paletteRow3 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 18 }
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 16 }
         }
 
         themes.forEachIndexed { index, pair ->
             val swatch = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(84, 84).apply { rightMargin = 22 }
+                layoutParams = LinearLayout.LayoutParams(82, 82).apply { rightMargin = 20 }
                 setOnClickListener {
                     selectedBg = pair.first
                     selectedFg = pair.second
@@ -532,77 +570,31 @@ class MainActivity : AppCompatActivity() {
         formCard.addView(paletteRow2)
         formCard.addView(paletteRow3)
 
-        val sendBtn = Button(this).apply {
-            text = "Gönder"
-            setTextColor(Color.BLACK)
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            isAllCaps = false
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F59E0B"))
-                cornerRadius = 28f
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 36 }
-            setOnClickListener { sendToFirebase() }
-        }
-        formCard.addView(sendBtn)
+        formCard.addView(makeFullBtn("Gönder", "#F59E0B", "#000000", 34) { sendToFirebase() })
 
-        val quickActionsRow = LinearLayout(this).apply {
+        val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 20 }
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 18 }
         }
-
-        val heartbeatBtn = Button(this).apply {
-            text = "💓 Özledim"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            isAllCaps = false
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#3B1D2A"))
-                cornerRadius = 24f
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 14
-            }
-            setOnClickListener { sendHeartbeat() }
-        }
-
-        val meetupBtn = Button(this).apply {
-            text = "📅 Buluşma Günü"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            isAllCaps = false
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#252A36"))
-                cornerRadius = 24f
-            }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { openMeetupPicker() }
-        }
-        quickActionsRow.addView(heartbeatBtn)
-        quickActionsRow.addView(meetupBtn)
-        formCard.addView(quickActionsRow)
+        quickRow.addView(makeSmallBtn("💓 Özledim", "#3B1D2A", "#FFFFFF", 1f, 14) { sendHeartbeat() })
+        quickRow.addView(makeSmallBtn("📅 Buluşma Günü", "#252A36", "#FFFFFF", 1f, 0) { openMeetupPicker() })
+        formCard.addView(quickRow)
 
         statusText = TextView(this).apply {
             text = ""
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 0)
+            setPadding(0, 22, 0, 0)
         }
         formCard.addView(statusText)
         sendContainer.addView(formCard)
-        mainCol.addView(sendContainer)
+        parent.addView(sendContainer)
+    }
 
-        // --- SEKME 1: GELEN ---
+    private fun buildInboxTab(parent: LinearLayout) {
         inboxContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -624,14 +616,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        inboxStatus = TextView(this).apply {
+        inboxVoiceBadge = TextView(this).apply {
+            text = "🔊 Ses"
             textSize = 10f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(18, 6, 18, 6)
+            setPadding(16, 6, 16, 6)
             visibility = View.GONE
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#33000000"))
+                setColor(Color.parseColor("#44000000"))
                 cornerRadius = 24f
             }
             layoutParams = RelativeLayout.LayoutParams(
@@ -642,14 +635,14 @@ class MainActivity : AppCompatActivity() {
                 addRule(RelativeLayout.CENTER_VERTICAL)
             }
         }
-        inboxTopRow.addView(inboxStatus)
+        inboxTopRow.addView(inboxVoiceBadge)
 
         inboxTitle = TextView(this).apply {
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             isAllCaps = true
             gravity = Gravity.CENTER
-            setPadding(165, 0, 165, 0)
+            setPadding(150, 0, 150, 0)
             layoutParams = RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
                 RelativeLayout.LayoutParams.WRAP_CONTENT
@@ -662,7 +655,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 10f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
-            setPadding(18, 6, 18, 6)
+            setPadding(16, 6, 16, 6)
             visibility = View.GONE
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#33000000"))
@@ -686,10 +679,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = 28
-                bottomMargin = 16
-            }
+            ).apply { topMargin = 26; bottomMargin = 16 }
         }
         inboxCard.addView(inboxImg)
 
@@ -711,139 +701,464 @@ class MainActivity : AppCompatActivity() {
         inboxCard.addView(inboxCountdown)
         inboxContainer.addView(inboxCard)
 
-        val replayBtn = Button(this).apply {
-            text = "✨ Animasyonu Tekrar Oynat"
-            setTextColor(Color.BLACK)
-            setTypeface(null, Typeface.BOLD)
-            isAllCaps = false
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F59E0B"))
-                cornerRadius = 32f
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 32 }
-            setOnClickListener {
-                animOverlay.trigger(if (currentInboxAnim == "none") "hearts" else currentInboxAnim)
-                sendViewedEvent()
-            }
-        }
-        inboxContainer.addView(replayBtn)
+        playVoiceBtn = makeFullBtn("🔊 Sesli Notu Dinle", "#14532D", "#FFFFFF", 24) {
+            playInboxVoice()
+        }.apply { visibility = View.GONE }
+        inboxContainer.addView(playVoiceBtn)
 
-        val pinWidgetBtn = Button(this).apply {
-            text = "📲 Ana Ekrana Widget Ekle"
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-            isAllCaps = false
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#252A36"))
-                cornerRadius = 32f
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 24 }
-            setOnClickListener { requestPinWidget() }
-        }
-        inboxContainer.addView(pinWidgetBtn)
-        mainCol.addView(inboxContainer)
+        inboxContainer.addView(makeFullBtn("✨ Animasyonu Tekrar Oynat", "#F59E0B", "#000000", 24) {
+            animOverlay.trigger(if (currentInboxAnim == "none") "hearts" else currentInboxAnim)
+            sendViewedEvent()
+        })
 
-        // --- SEKME 2: ANILAR ---
-        memoriesContainer = LinearLayout(this).apply {
+        inboxContainer.addView(makeLabel("Ana Ekrana Widget Ekle", topMargin = 32))
+        inboxContainer.addView(makeFullBtn("📲 Ana Not Widget'ı Ekle", "#252A36", "#FFFFFF", 8) {
+            requestPinWidget(CapibaraWidgetProvider::class.java, "CapibarApp Not")
+        })
+        val subWidgetsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 16 }
+        }
+        subWidgetsRow.addView(makeSmallBtn("🔋 1x2 Durum", "#252A36", "#FFFFFF", 1f, 14) {
+            requestPinWidget(StatusWidgetProvider::class.java, "CapibarApp Durum (1x2)")
+        })
+        subWidgetsRow.addView(makeSmallBtn("🖼️ 2x2 Fotoğraf", "#252A36", "#FFFFFF", 1f, 0) {
+            requestPinWidget(PhotoWidgetProvider::class.java, "CapibarApp Fotoğraf (2x2)")
+        })
+        inboxContainer.addView(subWidgetsRow)
+
+        parent.addView(inboxContainer)
+    }
+
+    private fun buildSharedTab(parent: LinearLayout) {
+        sharedContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        mainCol.addView(memoriesContainer)
 
-        scroll.addView(mainCol)
-        rootFrame.addView(scroll)
-
-        animOverlay = AnimationOverlayView(this)
-        rootFrame.addView(
-            animOverlay,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        setContentView(rootFrame)
-
-        setupListeners()
-        refreshStatusChips(0)
-        refreshFontSelection(0)
-        refreshThemeSelection(0)
-        updatePreviewStyle()
-
-        val openInbox = intent.getStringExtra("open_tab") == "inbox"
-        val fromWidget = intent.getBooleanExtra("from_widget", false)
-        switchTab(if (openInbox) 1 else 0)
-        applyInboxData(WidgetData.load(this), autoPlay = openInbox)
-        if (fromWidget) sendViewedEvent()
-
-        listenLiveInbox()
-        listenMeetup()
-        listenMemories()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.getStringExtra("open_tab") == "inbox") {
-            switchTab(1)
-            applyInboxData(WidgetData.load(this), autoPlay = true)
+        val liveCard = makeCardBox(bottomMargin = 24)
+        liveCard.addView(makeLabel("Canlı Durum & Şarj & Spotify"))
+        partnerLiveBox = TextView(this).apply {
+            text = "Henüz veri yok 🦫"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            setLineSpacing(8f, 1.1f)
         }
-        if (intent.getBooleanExtra("from_widget", false)) {
-            sendViewedEvent()
-        }
-    }
+        liveCard.addView(partnerLiveBox)
+        sharedContainer.addView(liveCard)
 
-    private fun makeTabButton(label: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
+        val kissCard = makeCardBox(bottomMargin = 24).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        kissCard.addView(makeLabel("👆 Parmak Öpücüğü (Aynı Anda Basılı Tut)"))
+
+        thumbPad = TextView(this).apply {
+            text = "👆"
+            textSize = 48f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#252A36"))
+                setStroke(6, Color.parseColor("#F59E0B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(240, 240).apply { topMargin = 16; bottomMargin = 16 }
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        setThumbKissState(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        setThumbKissState(false)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        kissCard.addView(thumbPad)
+
+        thumbStatusTxt = TextView(this).apply {
+            text = "Basılı tutunca haber gider, o da basınca titrer 💓"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+        }
+        kissCard.addView(thumbStatusTxt)
+        sharedContainer.addView(kissCard)
+
+        val capyCard = makeCardBox(bottomMargin = 24).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        capyCard.addView(makeLabel("🦫 Ortak Kapibaramız"))
+
+        capyMoodTxt = TextView(this).apply {
+            text = "🦫 Kapibara seni bekliyor 🍊"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 8)
+        }
+        capyCard.addView(capyMoodTxt)
+
+        capyStatsTxt = TextView(this).apply {
+            text = "Toplam 0 mandalina yedi"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+        }
+        capyCard.addView(capyStatsTxt)
+
+        capyCard.addView(makeFullBtn("🍊 Mandalina Ver", "#F59E0B", "#000000", 22) {
+            feedCapybara()
+        })
+        sharedContainer.addView(capyCard)
+
+        val alarmCard = makeCardBox(bottomMargin = 24)
+        alarmCard.addView(makeLabel("⏰ Uzaktan Uyandırma Alarmı"))
+        alarmCard.addView(TextView(this).apply {
+            text = "Telefon sessizde olsa bile kısık başlayıp yavaşça yükselen alarm çalar."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, 16)
+        })
+        alarmMsgInput = makeInput("Alarm notu (Örn: Uyan aşkım geç kaldın!)")
+        alarmCard.addView(alarmMsgInput)
+        alarmCard.addView(makeFullBtn("🚨 Alarm Çaldır", "#DC2626", "#FFFFFF", 20) {
+            triggerRemoteAlarm()
+        })
+
+        alarmCard.addView(makeLabel("Tek Seferlik İzinler (Alarm & Spotify)", topMargin = 26))
+        val permRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        permRow.addView(makeSmallBtn("🔔 Ekran Üstü İzni", "#252A36", "#FFFFFF", 1f, 12) {
+            openOverlayPermission()
+        })
+        permRow.addView(makeSmallBtn("🎵 Spotify İzni", "#252A36", "#FFFFFF", 1f, 0) {
+            openMusicListenerPermission()
+        })
+        alarmCard.addView(permRow)
+
+        sharedFeedbackTxt = TextView(this).apply {
+            text = ""
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 20)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { onClick() }
+            setPadding(0, 18, 0, 0)
         }
+        alarmCard.addView(sharedFeedbackTxt)
+        sharedContainer.addView(alarmCard)
+
+        parent.addView(sharedContainer)
     }
 
     private fun switchTab(tabIndex: Int) {
         sendContainer.visibility = if (tabIndex == 0) View.VISIBLE else View.GONE
         inboxContainer.visibility = if (tabIndex == 1) View.VISIBLE else View.GONE
-        memoriesContainer.visibility = if (tabIndex == 2) View.VISIBLE else View.GONE
+        sharedContainer.visibility = if (tabIndex == 2) View.VISIBLE else View.GONE
+        memoriesContainer.visibility = if (tabIndex == 3) View.VISIBLE else View.GONE
 
-        val tabs = listOf(tabSendBtn, tabInboxBtn, tabMemoriesBtn)
+        val tabs = listOf(tabSendBtn, tabInboxBtn, tabSharedBtn, tabMemoriesBtn)
         tabs.forEachIndexed { idx, btn ->
             btn.background = if (idx == tabIndex) GradientDrawable().apply {
                 setColor(Color.parseColor("#F59E0B"))
-                cornerRadius = 22f
+                cornerRadius = 20f
             } else null
             btn.setTextColor(if (idx == tabIndex) Color.BLACK else Color.parseColor("#94A3B8"))
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun createMediaRecorder(): MediaRecorder {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(this)
+        } else {
+            MediaRecorder()
+        }
+    }
+
+    private fun toggleVoiceRecording() {
+        if (isRecording) {
+            stopVoiceRecording()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 20)
+            Toast.makeText(this, "Mikrofon iznini verip tekrar bas", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val outFile = File(cacheDir, "voice_rec.m4a")
+            mediaRecorder = createMediaRecorder().apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(24000)
+                setAudioSamplingRate(16000)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            isRecording = true
+            recordStartMs = System.currentTimeMillis()
+            recordVoiceBtn.text = "⏹️ Kayıt: 0/10 sn"
+            updateRecordTimer()
+        } catch (e: Exception) {
+            statusText.setTextColor(Color.parseColor("#F87171"))
+            statusText.text = "Kayıt başlatılamadı: ${e.message}"
+        }
+    }
+
+    private fun updateRecordTimer() {
+        if (!isRecording) return
+        val sec = ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()
+        if (sec >= 10) {
+            stopVoiceRecording()
+            return
+        }
+        recordVoiceBtn.text = "⏹️ Durdur ($sec/10 sn)"
+        uiHandler.postDelayed({ updateRecordTimer() }, 500L)
+    }
+
+    private fun stopVoiceRecording() {
+        if (!isRecording) return
+        isRecording = false
+        val dur = (((System.currentTimeMillis() - recordStartMs) / 1000L).toInt()).coerceIn(1, 10)
+        try { mediaRecorder?.stop() } catch (_: Exception) {}
+        try { mediaRecorder?.release() } catch (_: Exception) {}
+        mediaRecorder = null
+
+        val file = File(cacheDir, "voice_rec.m4a")
+        if (file.exists() && file.length() > 100) {
+            recordedVoiceBase64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+            recordedVoiceSec = dur
+            recordVoiceBtn.text = "✅ Ses Hazır (${dur} sn)"
+            updatePreviewStyle()
+        } else {
+            recordVoiceBtn.text = "🎙️ Ses Kaydet"
+        }
+    }
+
+    private fun playInboxVoice() {
+        if (voicePlayer != null) {
+            stopVoicePlayback()
+            return
+        }
+        if (currentInboxVoiceB64.isBlank()) return
+        try {
+            val bytes = Base64.decode(currentInboxVoiceB64, Base64.DEFAULT)
+            val tmp = File(cacheDir, "voice_play.m4a")
+            FileOutputStream(tmp).use { it.write(bytes) }
+            voicePlayer = MediaPlayer().apply {
+                setDataSource(tmp.absolutePath)
+                prepare()
+                setOnCompletionListener { stopVoicePlayback() }
+                start()
+            }
+            playVoiceBtn.text = "⏹️ Sesi Durdur"
+            sendViewedEvent()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Ses oynatılamadı", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun stopVoicePlayback() {
+        try {
+            voicePlayer?.stop()
+            voicePlayer?.release()
+        } catch (_: Exception) {}
+        voicePlayer = null
+        val d = WidgetData.load(this)
+        playVoiceBtn.text = if (d.voiceSec > 0) "🔊 Sesli Notu Dinle (${d.voiceSec} sn)" else "🔊 Sesli Notu Dinle"
+    }
+
+    private fun setThumbKissState(active: Boolean) {
+        val pin = resolvePin() ?: return
+        val now = System.currentTimeMillis()
+        FirebaseDatabase.getInstance().getReference("thumb_kiss").child(AppConfig.MY_ROLE)
+            .setValue(mapOf("active" to active, "ts" to now, "pin" to pin))
+
+        thumbPad.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (active) "#F59E0B" else "#252A36"))
+            setStroke(6, Color.parseColor(if (active) "#FFFFFF" else "#F59E0B"))
+        }
+
+        if (active && now - lastThumbPingTs > 15_000L) {
+            lastThumbPingTs = now
+            FirebaseDatabase.getInstance().getReference(AppConfig.SEND_EVENT_NODE)
+                .setValue(mapOf("type" to "thumb_ping", "ts" to now, "pin" to pin))
+        }
+    }
+
+    private fun listenThumbKiss() {
+        FirebaseDatabase.getInstance().getReference("thumb_kiss")
+            .addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val now = System.currentTimeMillis()
+                    val myAct = snapshot.child(AppConfig.MY_ROLE).child("active").getValue(Boolean::class.java) ?: false
+                    val myTs = snapshot.child(AppConfig.MY_ROLE).child("ts").getValue(Long::class.java) ?: 0L
+                    val pAct = snapshot.child(AppConfig.PARTNER_ROLE).child("active").getValue(Boolean::class.java) ?: false
+                    val pTs = snapshot.child(AppConfig.PARTNER_ROLE).child("ts").getValue(Long::class.java) ?: 0L
+
+                    val myFresh = myAct && (now - myTs < 30_000L)
+                    val pFresh = pAct && (now - pTs < 30_000L)
+
+                    when {
+                        myFresh && pFresh -> {
+                            thumbStatusTxt.setTextColor(Color.parseColor("#F472B6"))
+                            thumbStatusTxt.text = "💖 PARMAK ÖPÜCÜĞÜ EŞLEŞTİ! 💖"
+                            if (now - lastKissVibrateTs > 1200L) {
+                                lastKissVibrateTs = now
+                                vibrateShort()
+                                animOverlay.trigger("hearts")
+                            }
+                        }
+                        pFresh -> {
+                            thumbStatusTxt.setTextColor(Color.parseColor("#4ADE80"))
+                            thumbStatusTxt.text = "Partnerin şu an basıyor! Hemen basılı tut 👆"
+                        }
+                        myFresh -> {
+                            thumbStatusTxt.setTextColor(Color.parseColor("#FBBF24"))
+                            thumbStatusTxt.text = "Haber gitti, dokunması bekleniyor..."
+                        }
+                        else -> {
+                            thumbStatusTxt.setTextColor(Color.parseColor("#94A3B8"))
+                            thumbStatusTxt.text = "Basılı tutunca haber gider, o da basınca titrer 💓"
+                        }
+                    }
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            })
+    }
+
+    private fun feedCapybara() {
+        val pin = resolvePin()
+        if (pin == null) {
+            sharedFeedbackTxt.setTextColor(Color.parseColor("#F87171"))
+            sharedFeedbackTxt.text = "Önce Gönder sekmesinde PIN gir."
+            return
+        }
+        val now = System.currentTimeMillis()
+        val newCount = currentCapyCount + 1
+        val db = FirebaseDatabase.getInstance()
+        db.getReference("capybara").setValue(
+            mapOf("lastFedAt" to now, "fedCount" to newCount, "lastFedBy" to AppConfig.MY_ROLE, "pin" to pin)
+        ).addOnSuccessListener {
+            db.getReference(AppConfig.SEND_EVENT_NODE)
+                .setValue(mapOf("type" to "fed_capy", "ts" to now, "pin" to pin))
+            animOverlay.trigger("capybara")
+            sharedFeedbackTxt.setTextColor(Color.parseColor("#4ADE80"))
+            sharedFeedbackTxt.text = "🍊 Kapibaramız doydu!"
+        }
+    }
+
+    private fun listenCapybara() {
+        FirebaseDatabase.getInstance().getReference("capybara")
+            .addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val lastFed = snapshot.child("lastFedAt").getValue(Long::class.java) ?: 0L
+                    val count = (snapshot.child("fedCount").getValue(Long::class.java) ?: 0L).toInt()
+                    val by = snapshot.child("lastFedBy").getValue(String::class.java) ?: ""
+                    currentCapyCount = count
+                    WidgetData.saveCapybara(this@MainActivity, lastFed, count, by)
+                    StatusWidgetProvider.updateAllWidgets(this@MainActivity)
+
+                    val mood = WidgetData.getCapybaraMood(this@MainActivity).first
+                    capyMoodTxt.text = mood
+                    val who = when {
+                        by.isBlank() -> ""
+                        by == AppConfig.MY_ROLE -> " • Son besleyen: Sen"
+                        else -> " • Son besleyen: Partnerin"
+                    }
+                    capyStatsTxt.text = "Toplam $count mandalina yedi$who"
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            })
+    }
+
+    private fun triggerRemoteAlarm() {
+        val pin = resolvePin()
+        if (pin == null) {
+            sharedFeedbackTxt.setTextColor(Color.parseColor("#F87171"))
+            sharedFeedbackTxt.text = "Önce Gönder sekmesinde PIN gir."
+            return
+        }
+        val msg = alarmMsgInput.text.toString().trim().ifBlank { "Uyanma vakti! 🦫☀️" }
+        FirebaseDatabase.getInstance().getReference(AppConfig.SEND_EVENT_NODE)
+            .setValue(mapOf("type" to "alarm", "msg" to msg, "ts" to System.currentTimeMillis(), "pin" to pin))
+            .addOnSuccessListener {
+                sharedFeedbackTxt.setTextColor(Color.parseColor("#FBBF24"))
+                sharedFeedbackTxt.text = "⏰ Alarm sinyali gönderildi! Uyandığında bildirim gelecek."
+            }
+    }
+
+    private fun openOverlayPermission() {
+        try {
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Ayarlar > Uygulamalar > CapibarApp > Diğer uygulamaların üzerinde göster", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openMusicListenerPermission() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Ayarlar > Bildirim Erişimi > CapibarApp'i aç", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun listenPartnerStatus() {
+        FirebaseDatabase.getInstance().getReference(AppConfig.PARTNER_STATUS_NODE)
+            .addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val st = snapshot.child("status").getValue(String::class.java) ?: ""
+                    val bat = (snapshot.child("battery").getValue(Long::class.java) ?: -1L).toInt()
+                    val chg = snapshot.child("charging").getValue(Boolean::class.java) ?: false
+                    val mus = snapshot.child("music").getValue(String::class.java) ?: ""
+                    WidgetData.savePartnerStatus(this@MainActivity, st, bat, chg, mus)
+                    StatusWidgetProvider.updateAllWidgets(this@MainActivity)
+
+                    val batStr = if (bat < 0) "Bilinmiyor" else if (chg) "⚡ %$bat (Şarjda)" else if (bat <= 15) "🪫 %$bat (Düşük!)" else "🔋 %$bat"
+                    val sb = StringBuilder()
+                    sb.append("Durum: ${st.ifBlank { "Belirtilmedi" }}\n")
+                    sb.append("Şarj: $batStr")
+                    if (mus.isNotBlank()) sb.append("\n🎵 Dinliyor: $mus")
+                    partnerLiveBox.text = sb.toString()
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            })
+    }
+
+    private fun resolvePin(): String? {
+        val fromInput = pinInput.text.toString().trim()
+        val pin = if (fromInput.isNotBlank()) fromInput else AppConfig.getSavedPin(this)
+        if (pin.isBlank()) return null
+        AppConfig.savePin(this, pin)
+        return pin
+    }
+
     private fun sendViewedEvent() {
         val now = System.currentTimeMillis()
         if (now - lastViewedSentTs < 10_000L) return
-        val pin = getSharedPreferences("panel_prefs", Context.MODE_PRIVATE).getString("saved_pin", "") ?: ""
+        val pin = AppConfig.getSavedPin(this)
         if (pin.isBlank()) return
         lastViewedSentTs = now
-        FirebaseDatabase.getInstance().getReference("events_to_her")
+        FirebaseDatabase.getInstance().getReference(AppConfig.SEND_EVENT_NODE)
             .setValue(mapOf("type" to "viewed", "ts" to now, "pin" to pin))
     }
 
     private fun sendHeartbeat() {
-        val pin = pinInput.text.toString().trim()
-        if (pin.isEmpty()) {
+        val pin = resolvePin()
+        if (pin == null) {
             statusText.setTextColor(Color.parseColor("#F87171"))
-            statusText.text = "Önce PIN gir bro."
+            statusText.text = "Önce PIN gir."
             return
         }
-        getSharedPreferences("panel_prefs", Context.MODE_PRIVATE).edit().putString("saved_pin", pin).apply()
-        FirebaseDatabase.getInstance().getReference("events_to_her")
+        FirebaseDatabase.getInstance().getReference(AppConfig.SEND_EVENT_NODE)
             .setValue(mapOf("type" to "heartbeat", "ts" to System.currentTimeMillis(), "pin" to pin))
             .addOnSuccessListener {
                 statusText.setTextColor(Color.parseColor("#F472B6"))
@@ -852,30 +1167,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pushQuickStatus(statusStr: String) {
-        val pin = pinInput.text.toString().trim()
-        if (pin.isEmpty()) return
-        getSharedPreferences("panel_prefs", Context.MODE_PRIVATE).edit().putString("saved_pin", pin).apply()
-        FirebaseDatabase.getInstance().getReference("live_widget")
-            .updateChildren(mapOf("status" to statusStr, "pin" to pin))
+        val pin = resolvePin() ?: return
+        FirebaseDatabase.getInstance().getReference(AppConfig.MY_STATUS_NODE)
+            .updateChildren(mapOf("status" to statusStr, "pin" to pin, "updatedAt" to System.currentTimeMillis()))
             .addOnSuccessListener {
                 statusText.setTextColor(Color.parseColor("#4ADE80"))
-                statusText.text = if (statusStr.isEmpty()) "Durum rozeti kaldırıldı." else "Durum güncellendi: $statusStr"
+                statusText.text = if (statusStr.isEmpty()) "1x2 Durum temizlendi." else "1x2 Durum güncellendi: $statusStr"
             }
     }
 
     private fun openMeetupPicker() {
-        val pin = pinInput.text.toString().trim()
-        if (pin.isEmpty()) {
+        val pin = resolvePin()
+        if (pin == null) {
             statusText.setTextColor(Color.parseColor("#F87171"))
-            statusText.text = "Önce PIN gir bro."
+            statusText.text = "Önce PIN gir."
             return
         }
         val cal = Calendar.getInstance()
         DatePickerDialog(this, { _, year, month, day ->
-            val picked = Calendar.getInstance().apply {
-                set(year, month, day, 12, 0, 0)
-            }
-            val millis = picked.timeInMillis
+            val millis = Calendar.getInstance().apply { set(year, month, day, 12, 0, 0) }.timeInMillis
             FirebaseDatabase.getInstance().getReference("meetup")
                 .setValue(mapOf("dateMillis" to millis, "pin" to pin))
                 .addOnSuccessListener {
@@ -935,62 +1245,41 @@ class MainActivity : AppCompatActivity() {
                         val card = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.VERTICAL
                             setPadding(36, 32, 36, 32)
-                            background = GradientDrawable().apply {
-                                setColor(bgInt)
-                                cornerRadius = 40f
-                            }
+                            background = GradientDrawable().apply { setColor(bgInt); cornerRadius = 40f }
                             layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { bottomMargin = 24 }
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = 22 }
                         }
 
-                        val meta = TextView(this@MainActivity).apply {
-                            text = "${if (sender == "him") "Sen" else "Kapibaran"} • ${if (ts > 0) fmt.format(Date(ts)) else ""}"
-                            textSize = 11f
-                            setTextColor(fgInt)
-                            alpha = 0.75f
-                            setTypeface(null, Typeface.BOLD)
-                        }
-                        card.addView(meta)
+                        val senderLabel = if (sender == AppConfig.MY_ROLE) "Sen" else "Partnerin"
+                        card.addView(TextView(this@MainActivity).apply {
+                            text = "$senderLabel • ${if (ts > 0) fmt.format(Date(ts)) else ""}"
+                            textSize = 11f; setTextColor(fgInt); alpha = 0.75f; setTypeface(null, Typeface.BOLD)
+                        })
 
                         if (title.isNotBlank()) {
                             card.addView(TextView(this@MainActivity).apply {
-                                text = title
-                                textSize = 12f
-                                setTextColor(fgInt)
-                                setTypeface(null, Typeface.BOLD)
-                                isAllCaps = true
-                                setPadding(0, 8, 0, 4)
+                                text = title; textSize = 12f; setTextColor(fgInt)
+                                setTypeface(null, Typeface.BOLD); isAllCaps = true; setPadding(0, 8, 0, 4)
                             })
                         }
 
                         val bmp = WidgetData.decodeBitmap(imgB64)
                         if (bmp != null) {
                             card.addView(ImageView(this@MainActivity).apply {
-                                setImageBitmap(bmp)
-                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                adjustViewBounds = true
+                                setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; adjustViewBounds = true
                                 layoutParams = LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.MATCH_PARENT,
-                                    LinearLayout.LayoutParams.WRAP_CONTENT
-                                ).apply {
-                                    topMargin = 14
-                                    bottomMargin = 12
-                                }
+                                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { topMargin = 14; bottomMargin = 12 }
                             })
                         }
 
                         if (msg.isNotBlank()) {
                             card.addView(TextView(this@MainActivity).apply {
-                                text = msg
-                                textSize = 17f
-                                setTextColor(fgInt)
-                                typeface = WidgetData.getTypeface(fontKey)
-                                setPadding(0, 8, 0, 0)
+                                text = msg; textSize = 17f; setTextColor(fgInt)
+                                typeface = WidgetData.getTypeface(fontKey); setPadding(0, 8, 0, 0)
                             })
                         }
-
                         memoriesContainer.addView(card)
                     }
                 }
@@ -999,13 +1288,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyInboxData(data: WidgetData, autoPlay: Boolean) {
-        val bgInt = try { Color.parseColor(data.bgColor) } catch (e: Exception) { Color.parseColor("#1e222d") }
-        val fgInt = try { Color.parseColor(data.fgColor) } catch (e: Exception) { Color.WHITE }
+        val bgInt = try { Color.parseColor(data.bgColor) } catch (_: Exception) { Color.parseColor("#1e222d") }
+        val fgInt = try { Color.parseColor(data.fgColor) } catch (_: Exception) { Color.WHITE }
 
-        inboxCard.background = GradientDrawable().apply {
-            setColor(bgInt)
-            cornerRadius = 52f
-        }
+        inboxCard.background = GradientDrawable().apply { setColor(bgInt); cornerRadius = 52f }
         inboxTitle.setTextColor(fgInt)
         inboxMsg.setTextColor(fgInt)
         inboxCountdown.setTextColor(fgInt)
@@ -1014,27 +1300,29 @@ class MainActivity : AppCompatActivity() {
         inboxTitle.text = data.title
         inboxMsg.text = data.message
 
-        if (data.status.isNotBlank()) {
-            inboxStatus.text = data.status
-            inboxStatus.visibility = View.VISIBLE
+        currentInboxVoiceB64 = data.voiceBase64
+        if (data.voiceBase64.isNotBlank()) {
+            inboxVoiceBadge.text = if (data.voiceSec > 0) "🔊 ${data.voiceSec}s" else "🔊 Ses"
+            inboxVoiceBadge.visibility = View.VISIBLE
+            playVoiceBtn.text = if (data.voiceSec > 0) "🔊 Sesli Notu Dinle (${data.voiceSec} sn)" else "🔊 Sesli Notu Dinle"
+            playVoiceBtn.visibility = View.VISIBLE
         } else {
-            inboxStatus.visibility = View.GONE
+            inboxVoiceBadge.visibility = View.GONE
+            playVoiceBtn.visibility = View.GONE
         }
 
         inboxBadge.visibility = if (data.animation != "none" && data.animation.isNotBlank()) View.VISIBLE else View.GONE
 
         val cd = WidgetData.getCountdownText(this)
         if (cd.isNotBlank()) {
-            inboxCountdown.text = cd
-            inboxCountdown.visibility = View.VISIBLE
+            inboxCountdown.text = cd; inboxCountdown.visibility = View.VISIBLE
         } else {
             inboxCountdown.visibility = View.GONE
         }
 
         val bmp = WidgetData.decodeBitmap(data.imageBase64)
         if (bmp != null) {
-            inboxImg.setImageBitmap(bmp)
-            inboxImg.visibility = View.VISIBLE
+            inboxImg.setImageBitmap(bmp); inboxImg.visibility = View.VISIBLE
         } else {
             inboxImg.visibility = View.GONE
         }
@@ -1047,7 +1335,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun listenLiveInbox() {
-        FirebaseDatabase.getInstance().getReference("live_widget_him")
+        FirebaseDatabase.getInstance().getReference(AppConfig.RECV_WIDGET_NODE)
             .addValueEventListener(object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
                     if (!snapshot.exists()) return
@@ -1055,71 +1343,23 @@ class MainActivity : AppCompatActivity() {
                         title = snapshot.child("title").getValue(String::class.java) ?: "BAŞLIK",
                         message = snapshot.child("message").getValue(String::class.java) ?: "",
                         imageBase64 = snapshot.child("imageBase64").getValue(String::class.java) ?: "",
+                        voiceBase64 = snapshot.child("voiceBase64").getValue(String::class.java) ?: "",
+                        voiceSec = (snapshot.child("voiceSec").getValue(Long::class.java) ?: 0L).toInt(),
                         animation = snapshot.child("animation").getValue(String::class.java) ?: "none",
                         bgColor = snapshot.child("bgColor").getValue(String::class.java) ?: "#1e222d",
                         fgColor = snapshot.child("fgColor").getValue(String::class.java) ?: "#ffffff",
                         font = snapshot.child("font").getValue(String::class.java) ?: "default",
-                        status = snapshot.child("status").getValue(String::class.java) ?: "",
                         updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L
                     )
                     WidgetData.save(this@MainActivity, data)
-                    CapibaraWidgetProvider.updateAllWidgets(this@MainActivity)
-                    applyInboxData(data, autoPlay = inboxContainer.visibility == View.VISIBLE)
+                    WidgetData.updateAllAppWidgets(this@MainActivity)
+                    applyInboxData(data, autoPlay = (inboxContainer.visibility == View.VISIBLE))
                 }
                 override fun onCancelled(error: DatabaseError) {}
             })
     }
 
-    private fun requestPinWidget() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(AppWidgetManager::class.java)
-            val provider = ComponentName(this, CapibaraWidgetProvider::class.java)
-            if (manager.isRequestPinAppWidgetSupported) {
-                val callback = PendingIntent.getBroadcast(
-                    this, 0, Intent(this, CapibaraWidgetProvider::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                manager.requestPinAppWidget(provider, null, callback)
-                return
-            }
-        }
-        Toast.makeText(this, "Ana ekrana basılı tutup Widget'lar menüsünden CapibarApp Widget'ı seç", Toast.LENGTH_LONG).show()
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
-            }
-        }
-    }
-
-    private fun startSyncServiceSafely() {
-        try {
-            val serviceIntent = Intent(this, SyncService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-        } catch (e: Exception) {}
-    }
-
-    private fun initFirebase() {
-        if (FirebaseApp.getApps(this).isEmpty()) {
-            val options = FirebaseOptions.Builder()
-                .setApiKey("AIzaSyC0v5GzJLZ1E0FsmU4TJfztBnxjCsVgxe0")
-                .setApplicationId("1:1015974172861:web:d30546189b1003bcbfbfd4")
-                .setDatabaseUrl("https://capibara-e1188-default-rtdb.europe-west1.firebasedatabase.app")
-                .setProjectId("capibara-e1188")
-                .build()
-            FirebaseApp.initializeApp(this, options)
-        }
-    }
-
-    private fun setupListeners() {
+    private fun setupSendListeners() {
         titleInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -1151,11 +1391,9 @@ class MainActivity : AppCompatActivity() {
             chip.background = GradientDrawable().apply {
                 cornerRadius = 24f
                 if (i == activeIndex) {
-                    setColor(Color.parseColor("#252A36"))
-                    setStroke(4, Color.parseColor("#F59E0B"))
+                    setColor(Color.parseColor("#252A36")); setStroke(4, Color.parseColor("#F59E0B"))
                 } else {
-                    setColor(Color.parseColor("#101318"))
-                    setStroke(2, Color.parseColor("#2A2F3D"))
+                    setColor(Color.parseColor("#101318")); setStroke(2, Color.parseColor("#2A2F3D"))
                 }
             }
         }
@@ -1166,11 +1404,9 @@ class MainActivity : AppCompatActivity() {
             btn.background = GradientDrawable().apply {
                 cornerRadius = 22f
                 if (i == activeIndex) {
-                    setColor(Color.parseColor("#252A36"))
-                    setStroke(4, Color.parseColor("#F59E0B"))
+                    setColor(Color.parseColor("#252A36")); setStroke(4, Color.parseColor("#F59E0B"))
                 } else {
-                    setColor(Color.parseColor("#101318"))
-                    setStroke(2, Color.parseColor("#2A2F3D"))
+                    setColor(Color.parseColor("#101318")); setStroke(2, Color.parseColor("#2A2F3D"))
                 }
             }
         }
@@ -1178,15 +1414,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshThemeSelection(activeIndex: Int) {
         themeButtons.forEachIndexed { i, btn ->
-            val bgHex = themes[i].first
             btn.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor(bgHex))
-                if (i == activeIndex) {
-                    setStroke(6, Color.parseColor("#F59E0B"))
-                } else {
-                    setStroke(3, Color.parseColor("#44FFFFFF"))
-                }
+                setColor(Color.parseColor(themes[i].first))
+                setStroke(if (i == activeIndex) 6 else 3, Color.parseColor(if (i == activeIndex) "#F59E0B" else "#44FFFFFF"))
             }
         }
     }
@@ -1194,27 +1425,19 @@ class MainActivity : AppCompatActivity() {
     private fun updatePreviewStyle() {
         val bgInt = Color.parseColor(selectedBg)
         val fgInt = Color.parseColor(selectedFg)
-        previewCard.background = GradientDrawable().apply {
-            setColor(bgInt)
-            cornerRadius = 52f
-        }
+        previewCard.background = GradientDrawable().apply { setColor(bgInt); cornerRadius = 52f }
         previewTitle.setTextColor(fgInt)
         previewMsg.setTextColor(fgInt)
         previewCountdown.setTextColor(fgInt)
         previewTitle.typeface = WidgetData.getTypeface(selectedFont)
         previewMsg.typeface = WidgetData.getTypeface(selectedFont)
 
-        if (selectedStatus.isNotBlank()) {
-            previewStatus.text = selectedStatus
-            previewStatus.visibility = View.VISIBLE
-        } else {
-            previewStatus.visibility = View.GONE
-        }
+        previewVoiceBadge.visibility = if (recordedVoiceBase64.isNotBlank()) View.VISIBLE else View.GONE
+        if (recordedVoiceSec > 0) previewVoiceBadge.text = "🔊 ${recordedVoiceSec}s"
 
         val cd = WidgetData.getCountdownText(this)
         if (cd.isNotBlank()) {
-            previewCountdown.text = cd
-            previewCountdown.visibility = View.VISIBLE
+            previewCountdown.text = cd; previewCountdown.visibility = View.VISIBLE
         } else {
             previewCountdown.visibility = View.GONE
         }
@@ -1238,8 +1461,7 @@ class MainActivity : AppCompatActivity() {
             val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(contentResolver, uri)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    val w = info.size.width
-                    val h = info.size.height
+                    val w = info.size.width; val h = info.size.height
                     val maxDim = maxOf(w, h)
                     if (maxDim > 500) {
                         val ratio = 500f / maxDim
@@ -1253,12 +1475,9 @@ class MainActivity : AppCompatActivity() {
                     if (maxDim > 500) {
                         val ratio = 500f / maxDim
                         Bitmap.createScaledBitmap(raw, (raw.width * ratio).toInt(), (raw.height * ratio).toInt(), true)
-                    } else {
-                        raw
-                    }
+                    } else raw
                 }
             }
-
             if (bitmap != null) {
                 val out = ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 75, out)
@@ -1275,16 +1494,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendToFirebase() {
-        val pin = pinInput.text.toString().trim()
-        if (pin.isEmpty()) {
+        val pin = resolvePin()
+        if (pin == null) {
             statusText.setTextColor(Color.parseColor("#F87171"))
-            statusText.text = "Önce PIN gir bro."
+            statusText.text = "Önce PIN gir."
             return
         }
-
-        getSharedPreferences("panel_prefs", Context.MODE_PRIVATE).edit()
-            .putString("saved_pin", pin)
-            .apply()
+        if (isRecording) stopVoiceRecording()
 
         statusText.setTextColor(Color.parseColor("#FBBF24"))
         statusText.text = "Gönderiliyor..."
@@ -1298,21 +1514,22 @@ class MainActivity : AppCompatActivity() {
             "title" to titleVal,
             "message" to msgVal,
             "imageBase64" to compressedBase64,
+            "voiceBase64" to recordedVoiceBase64,
+            "voiceSec" to recordedVoiceSec,
             "animation" to selectedAnim,
             "bgColor" to selectedBg,
             "fgColor" to selectedFg,
             "font" to selectedFont,
-            "status" to selectedStatus,
             "updatedAt" to now
         )
 
         val db = FirebaseDatabase.getInstance()
-        db.getReference("live_widget")
+        db.getReference(AppConfig.SEND_WIDGET_NODE)
             .setValue(payload)
             .addOnSuccessListener {
                 val memPayload = mapOf(
                     "pin" to pin,
-                    "sender" to "him",
+                    "sender" to AppConfig.MY_ROLE,
                     "title" to titleVal,
                     "message" to msgVal,
                     "imageBase64" to compressedBase64,
@@ -1322,8 +1539,12 @@ class MainActivity : AppCompatActivity() {
                     "ts" to now
                 )
                 db.getReference("memories").push().setValue(memPayload)
+                recordedVoiceBase64 = ""
+                recordedVoiceSec = 0
+                recordVoiceBtn.text = "🎙️ Ses Kaydet"
+                updatePreviewStyle()
                 statusText.setTextColor(Color.parseColor("#4ADE80"))
-                statusText.text = "✅ Gönderildi ve anılara kaydedildi!"
+                statusText.text = "✅ Gönderildi!"
             }
             .addOnFailureListener { err ->
                 statusText.setTextColor(Color.parseColor("#F87171"))
@@ -1331,29 +1552,117 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
+    private fun vibrateShort() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(180)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun requestPinWidget(providerClass: Class<*>, widgetLabel: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(AppWidgetManager::class.java)
+            val provider = ComponentName(this, providerClass)
+            if (manager.isRequestPinAppWidgetSupported) {
+                val callback = PendingIntent.getBroadcast(
+                    this, widgetLabel.hashCode(), Intent(this, providerClass),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                manager.requestPinAppWidget(provider, null, callback)
+                return
+            }
+        }
+        Toast.makeText(this, "Ana ekrana basılı tutup Widget'lar menüsünden '$widgetLabel' seç", Toast.LENGTH_LONG).show()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
+            }
+        }
+    }
+
+    private fun startSyncServiceSafely() {
+        try {
+            val serviceIntent = Intent(this, SyncService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+            else startService(serviceIntent)
+        } catch (_: Exception) {}
+    }
+
+    private fun makeTabButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label; textSize = 12f; setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER; setPadding(0, 20, 0, 20)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeCardBox(bottomMargin: Int = 0): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 36, 36, 36)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#181B22"))
+                setStroke(2, Color.parseColor("#2A2F3D"))
+                cornerRadius = 38f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { this.bottomMargin = bottomMargin }
+        }
+    }
+
+    private fun makeFullBtn(label: String, bgHex: String, fgHex: String, topMargin: Int, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label; setTextColor(Color.parseColor(fgHex)); textSize = 15f
+            setTypeface(null, Typeface.BOLD); isAllCaps = false
+            background = GradientDrawable().apply { setColor(Color.parseColor(bgHex)); cornerRadius = 28f }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { this.topMargin = topMargin }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeSmallBtn(label: String, bgHex: String, fgHex: String, weight: Float, rightMargin: Int, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label; setTextColor(Color.parseColor(fgHex)); textSize = 13f
+            setTypeface(null, Typeface.BOLD); isAllCaps = false
+            background = GradientDrawable().apply { setColor(Color.parseColor(bgHex)); cornerRadius = 24f }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
+                this.rightMargin = rightMargin
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun makeLabel(textStr: String, topMargin: Int = 0): TextView {
         return TextView(this).apply {
-            text = textStr
-            textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTypeface(null, Typeface.BOLD)
+            text = textStr; textSize = 12f; setTextColor(Color.parseColor("#94A3B8")); setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                this.topMargin = topMargin
-                bottomMargin = 10
-            }
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { this.topMargin = topMargin; bottomMargin = 10 }
         }
     }
 
     private fun makeInput(hintStr: String): EditText {
         return EditText(this).apply {
-            hint = hintStr
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            setPadding(28, 24, 28, 24)
+            hint = hintStr; setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.WHITE); textSize = 15f; setPadding(26, 22, 26, 22)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#101318"))
                 setStroke(2, Color.parseColor("#2A2F3D"))
