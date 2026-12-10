@@ -793,7 +793,7 @@ class MainActivity : AppCompatActivity() {
         capyCard.addView(makeLabel("🦫 Ortak Kapibaramız"))
 
         capyMoodTxt = TextView(this).apply {
-            text = "🦫 Kapibara seni bekliyor 🍊"
+            text = "🦫 Capibaran acıktı 🍊"
             textSize = 18f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
