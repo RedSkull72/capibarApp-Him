@@ -1173,7 +1173,7 @@ class MainActivity : AppCompatActivity() {
 
                     val mood = WidgetData.getCapybaraMood(this@MainActivity).first
                     capyMoodTxt.text = mood
-                    val otherName = if (AppConfig.IS_HIM) "Partnerin" else "Bacaksızın"
+                    val otherName = if (AppConfig.IS_HIM) "Kapibaran" else "Bacaksızın"
                     val who = when {
                         by.isBlank() -> ""
                         by == AppConfig.MY_ROLE -> " • Son besleyen: Sen"
@@ -1345,7 +1345,7 @@ class MainActivity : AppCompatActivity() {
                             ).apply { bottomMargin = 22 }
                         }
 
-                        val otherName = if (AppConfig.IS_HIM) "Partnerin" else "Bacaksızın"
+                        val otherName = if (AppConfig.IS_HIM) "Kapibaran" else "Bacaksızın"
                         val senderLabel = if (sender == AppConfig.MY_ROLE) "Sen" else otherName
                         card.addView(TextView(this@MainActivity).apply {
                             text = "$senderLabel • ${if (ts > 0) fmt.format(Date(ts)) else ""}"
